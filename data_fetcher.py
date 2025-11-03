@@ -7,6 +7,19 @@ import time
 NSE_API_URL = "https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%2050"
 
 
+def _get_sector_from_yahoo(symbol):
+    """Try to get sector/industry using yfinance as fallback."""
+    try:
+        t = yf.Ticker(symbol if symbol.endswith(".NS") else f"{symbol}.NS")
+        info = t.info
+        # prefer 'sector', else try 'industry'
+        sector = info.get("sector") or info.get("industry")
+        if sector:
+            return sector
+    except Exception:
+        pass
+    return None
+
 def fetch_nifty50_list():
     """Fetch NIFTY 50 company list (Company, Symbol, Industry) from NSE India API."""
     headers = {
@@ -48,10 +61,6 @@ def fetch_nifty50_list():
 
 
 def get_all_stock_data(nifty_df):
-    """
-    Download recent stock price data for each NIFTY 50 company using Yahoo Finance.
-    Returns a dictionary of DataFrames {symbol: price_data}.
-    """
     all_data = {}
     print("\n📥 Downloading historical price data...")
 
@@ -59,16 +68,24 @@ def get_all_stock_data(nifty_df):
         symbol = row["Symbol"]
         yahoo_symbol = f"{symbol}.NS"
         try:
-            data = yf.download(yahoo_symbol, period="3mo", interval="1d", progress=False)
-            if not data.empty:
-                data["Symbol"] = symbol
-                all_data[symbol] = data
-                print(f"✅ {symbol} fetched ({len(data)} rows)")
-            else:
-                print(f"⚠️ No data found for {symbol}")
+            data = yf.download(yahoo_symbol, period="20d", interval="1d", progress=False)
+            if data.empty:
+                print(f"⚠️ No price data for {symbol}")
+                continue
+
+            # keep OHLCV + attach symbol + determine sector
+            data = data[['Open','High','Low','Close','Volume']].dropna()
+            data["Symbol"] = symbol
+
+            # try to get sector from row if present, else fallback to Yahoo
+            sector = row.get("Industry") if 'Industry' in row.index else None
+            if not sector or sector in (None, 'Unknown', ''):
+                sector = _get_sector_from_yahoo(symbol)
+            data["Sector"] = sector or "Unknown"
+
+            all_data[symbol] = data
+            print(f"✅ {symbol} fetched ({len(data)} rows) sector={data['Sector'].iloc[-1]}")
         except Exception as e:
             print(f"❌ Error fetching {symbol}: {e}")
-        time.sleep(1)  # delay to avoid Yahoo rate limiting
-
-    print("\n✅ All stock data fetched successfully!")
+        time.sleep(0.6)  # polite delay
     return all_data
